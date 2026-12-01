@@ -13,3 +13,6 @@ Zero Manual Fumbling: You can focus on driving, towing, or reviewing telemetry w
 Clean Cockpit Transitions: Music stays out of the way while you are focused in the car, then automatically kicks back in the moment you step out into the menus or garage.
 
 Easy to Extend: Because it uses a standard state change in Touch Portal, you can pair the same "Out of Car" trigger with other actions—like unmuting voice chat, switching pages, or pausing Spotify again when you jump back into the seat.
+![Simhub-TouchPortal-Bridge](assets/event.jpg)
+![Simhub-TouchPortal-Bridge](assets/plugin.jpg)
+![Simhub-TouchPortal-Bridge](assets/when.jpg)
