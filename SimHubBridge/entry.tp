@@ -1,0 +1,44 @@
+{
+  "api": 10,
+  "version": 1,
+  "name": "SimHub iRacing Bridge",
+  "id": "simhub_iracing_bridge",
+  "plugin_start_cmd": "powershell.exe -WindowStyle Hidden -NoProfile -Command \"while ($true) { Start-Sleep -Seconds 60 }\"",
+  "configuration": {
+    "colorDark": "#1E1E1E",
+    "colorLight": "#D32F2F"
+  },
+  "categories": [
+    {
+      "id": "simhub_iracing_cat",
+      "name": "SimHub iRacing",
+      "actions": [],
+      "events": [
+        {
+          "id": "sh_iracing_car_status_event",
+          "name": "When iRacing Car Status Changes",
+          "format": "When iRacing status becomes $val",
+          "type": "communicate",
+          "valueType": "choice",
+          "valueChoices": [
+            "In Car",
+            "Out of Car"
+          ],
+          "valueStateId": "sh_iracing_car_status"
+        }
+      ],
+      "states": [
+        {
+          "id": "sh_iracing_car_status",
+          "type": "choice",
+          "desc": "iRacing Car Status",
+          "default": "Out of Car",
+          "valueChoices": [
+            "In Car",
+            "Out of Car"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,311 @@
+================================================================================
+SIMHUB TO TOUCH PORTAL IRACING BRIDGE - COMPLETE SETUP & REFERENCE GUIDE
+================================================================================
+
+SYSTEM OVERVIEW & FILE MAP
+--------------------------------------------------------------------------------
+Your setup connects SimHub directly to Touch Portal over a local TCP socket
+(127.0.0.1:12136). Here is where every file is stored on your computer:
+
+1. %appdata%\TouchPortal\plugins\SimHubBridge\entry.tp
+   Registers the plugin, state, and event inside Touch Portal and runs a
+   silent keep-alive loop so Touch Portal keeps the plugin active.
+
+2. Desktop\SimHubPluginBuild\TouchPortalBridgePlugin.cs
+   The C# source code that monitors iRacing telemetry in SimHub and sends
+   "In Car" / "Out of Car" updates to Touch Portal.
+
+3. Desktop\SimHubPluginBuild\build.bat
+   The one-click build script that compiles your C# code using Windows'
+   built-in .NET compiler.
+
+4. C:\Program Files (x86)\SimHub\SimHubTouchPortalBridge.dll
+   The compiled plugin file that SimHub loads at startup.
+
+
+================================================================================
+PART 1: TOUCH PORTAL PLUGIN SETUP
+================================================================================
+Folder Location: %appdata%\TouchPortal\plugins\SimHubBridge\
+File Created:    entry.tp
+
+Contents of entry.tp:
+--------------------------------------------------------------------------------
+{
+  "api": 10,
+  "version": 1,
+  "name": "SimHub iRacing Bridge",
+  "id": "simhub_iracing_bridge",
+  "plugin_start_cmd": "powershell.exe -WindowStyle Hidden -NoProfile -Command \"while ($true) { Start-Sleep -Seconds 60 }\"",
+  "configuration": {
+    "colorDark": "#1E1E1E",
+    "colorLight": "#D32F2F"
+  },
+  "categories": [
+    {
+      "id": "simhub_iracing_cat",
+      "name": "SimHub iRacing",
+      "actions": [],
+      "events": [
+        {
+          "id": "sh_iracing_car_status_event",
+          "name": "When iRacing Car Status Changes",
+          "format": "When iRacing status becomes $val",
+          "type": "communicate",
+          "valueType": "choice",
+          "valueChoices": [
+            "In Car",
+            "Out of Car"
+          ],
+          "valueStateId": "sh_iracing_car_status"
+        }
+      ],
+      "states": [
+        {
+          "id": "sh_iracing_car_status",
+          "type": "choice",
+          "desc": "iRacing Car Status",
+          "default": "Out of Car",
+          "valueChoices": [
+            "In Car",
+            "Out of Car"
+          ]
+        }
+      ]
+    }
+  ]
+}
+--------------------------------------------------------------------------------
+
+Activation Steps:
+1. Save entry.tp inside %appdata%\TouchPortal\plugins\SimHubBridge\.
+2. Completely restart Touch Portal (right-click the Touch Portal icon in the
+   Windows system tray > Exit, then reopen it).
+3. Verify in Touch Portal Settings > Plug-ins that "SimHub iRacing Bridge"
+   stays toggled ON.
+
+
+================================================================================
+PART 2: SIMHUB C# PLUGIN BUILD FOLDER
+================================================================================
+Folder Location: Desktop\SimHubPluginBuild\
+(Keep this folder backed up if you ever want to edit or add features later.)
+
+File 1: TouchPortalBridgePlugin.cs
+--------------------------------------------------------------------------------
+using System;
+using System.IO;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using GameReaderCommon;
+using log4net;
+using SimHub.Plugins;
+
+namespace SimHubTouchPortalBridge
+{
+    [PluginDescription("Sends iRacing In Car / Out of Car status to Touch Portal")]
+    [PluginAuthor("Custom")]
+    [PluginName("Touch Portal Bridge")]
+    public class TouchPortalBridgePlugin : IPlugin, IDataPlugin
+    {
+        private static readonly ILog Log = LogManager.GetLogger(typeof(TouchPortalBridgePlugin));
+
+        public PluginManager PluginManager { get; set; }
+
+        private TcpClient _client;
+        private StreamWriter _writer;
+        private CancellationTokenSource _cts;
+        private readonly object _sendLock = new object();
+        private string _lastStatus = "Out of Car";
+        private bool _isConnected = false;
+
+        public void Init(PluginManager pluginManager)
+        {
+            Log.Info("TouchPortalBridge: Initializing plugin...");
+            _cts = new CancellationTokenSource();
+            Task.Run(() => ConnectionLoopAsync(_cts.Token));
+        }
+
+        private async Task ConnectionLoopAsync(CancellationToken token)
+        {
+            while (!token.IsCancellationRequested)
+            {
+                if (!_isConnected)
+                {
+                    try
+                    {
+                        CleanupConnection();
+
+                        var client = new TcpClient();
+                        await client.ConnectAsync("127.0.0.1", 12136);
+
+                        var stream = client.GetStream();
+                        var writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
+
+                        lock (_sendLock)
+                        {
+                            _client = client;
+                            _writer = writer;
+                            _isConnected = true;
+                        }
+
+                        Log.Info("TouchPortalBridge: Connected to Touch Portal.");
+
+                        SendJson("{\"type\":\"pair\",\"id\":\"simhub_iracing_bridge\"}");
+                        SendStateUpdate(_lastStatus);
+                    }
+                    catch (Exception ex)
+                    {
+                        CleanupConnection();
+                        Log.Debug(string.Format("TouchPortalBridge: Waiting for Touch Portal ({0})", ex.Message));
+                    }
+                }
+
+                try
+                {
+                    await Task.Delay(3000, token);
+                }
+                catch (TaskCanceledException)
+                {
+                    break;
+                }
+            }
+        }
+
+        public void DataUpdate(PluginManager pluginManager, ref GameData data)
+        {
+            try
+            {
+                bool isInCar = data != null &&
+                               data.GameRunning &&
+                               string.Equals(data.GameName, "IRacing", StringComparison.OrdinalIgnoreCase) &&
+                               data.NewData != null &&
+                               !data.GameInMenu;
+
+                string currentStatus = isInCar ? "In Car" : "Out of Car";
+
+                if (currentStatus != _lastStatus)
+                {
+                    _lastStatus = currentStatus;
+                    SendStateUpdate(currentStatus);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Error("TouchPortalBridge DataUpdate error: " + ex.Message);
+            }
+        }
+
+        private void SendStateUpdate(string status)
+        {
+            string json = string.Format("{{\"type\":\"stateUpdate\",\"id\":\"sh_iracing_car_status\",\"value\":\"{0}\"}}", status);
+            SendJson(json);
+        }
+
+        private void SendJson(string json)
+        {
+            lock (_sendLock)
+            {
+                if (!_isConnected || _writer == null)
+                    return;
+
+                try
+                {
+                    _writer.Write(json + "\n");
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("TouchPortalBridge: Connection lost (" + ex.Message + ")");
+                    CleanupConnection();
+                }
+            }
+        }
+
+        private void CleanupConnection()
+        {
+            lock (_sendLock)
+            {
+                _isConnected = false;
+                try { if (_writer != null) _writer.Dispose(); } catch { }
+                try { if (_client != null) _client.Close(); } catch { }
+                _writer = null;
+                _client = null;
+            }
+        }
+
+        public void End(PluginManager pluginManager)
+        {
+            if (_cts != null)
+            {
+                _cts.Cancel();
+            }
+            CleanupConnection();
+        }
+    }
+}
+--------------------------------------------------------------------------------
+
+File 2: build.bat
+--------------------------------------------------------------------------------
+@echo off
+set SIMHUB_DIR=C:\Program Files (x86)\SimHub
+set CSC=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe
+
+echo Compiling SimHubTouchPortalBridge.dll...
+"%CSC%" /target:library /optimize /out:SimHubTouchPortalBridge.dll ^
+  /reference:"%SIMHUB_DIR%\SimHub.Plugins.dll" ^
+  /reference:"%SIMHUB_DIR%\GameReaderCommon.dll" ^
+  /reference:"%SIMHUB_DIR%\log4net.dll" ^
+  /reference:System.dll ^
+  /reference:System.Core.dll ^
+  TouchPortalBridgePlugin.cs
+
+if %errorlevel% neq 0 (
+    echo.
+    echo Build failed! Check the error message above.
+    pause
+    exit /b %errorlevel%
+)
+
+echo.
+echo Build succeeded! SimHubTouchPortalBridge.dll has been created.
+pause
+--------------------------------------------------------------------------------
+
+
+================================================================================
+PART 3: COMPILING & INSTALLING INTO SIMHUB
+================================================================================
+1. Compile:
+   Double-click build.bat inside Desktop\SimHubPluginBuild\ to generate
+   SimHubTouchPortalBridge.dll.
+
+2. Install:
+   Close SimHub completely (via the Windows system tray icon) and copy
+   SimHubTouchPortalBridge.dll into C:\Program Files (x86)\SimHub\.
+
+3. Enable in SimHub:
+   - Open SimHub and turn "Touch Portal Bridge" ON under Settings > Plugins.
+   - Select "iRacing" under SimHub's Games tab so telemetry is active.
+
+4. Verify Connection:
+   Open C:\Program Files (x86)\SimHub\Logs\SimHub.log and scroll to the
+   bottom to confirm you see:
+   "TouchPortalBridge: Connected to Touch Portal."
+
+
+================================================================================
+PART 4: TOUCH PORTAL AUTOMATION EVENTS
+================================================================================
+Inside Touch Portal's Events tab, create two rules using the custom
+"SimHub iRacing" category:
+
+1. In Car Event:
+   - Trigger: When iRacing status becomes In Car
+   - Action:  Navigation > Go to Page (your driving button box page)
+
+2. Out of Car Event:
+   - Trigger: When iRacing status becomes Out of Car
+   - Action:  Navigation > Go to Page (your menu/replay page)
